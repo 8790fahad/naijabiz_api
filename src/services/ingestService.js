@@ -60,14 +60,26 @@ async function findDuplicate(row) {
   return best || { match: null, score: 0, reasons: [] };
 }
 
-async function ingestBatch(records, { source, jobId, categoryBySlug, state, lgaByName }) {
+async function linkJobBusiness(jobId, businessId) {
+  if (!jobId || !businessId) return;
+  await db.CollectionJobBusiness.findOrCreate({
+    where: { jobId, businessId },
+    defaults: { id: uuid(), jobId, businessId },
+  });
+}
+
+async function ingestBatch(records, { source, jobId, categoryBySlug, state, stateByCode, lgaByName }) {
   let saved = 0;
   let duplicates = 0;
   let failed = 0;
   for (const rec of records) {
     try {
       const category = rec.categorySlug ? categoryBySlug[rec.categorySlug] : null;
-      const lga = rec.lgaName && lgaByName ? lgaByName[String(rec.lgaName).toLowerCase()] : null;
+      const recState = (rec.stateCode && stateByCode && stateByCode[rec.stateCode]) || state || null;
+      const lga =
+        rec.lgaName && lgaByName && recState && state && recState.id === state.id
+          ? lgaByName[String(rec.lgaName).toLowerCase()]
+          : null;
       const payload = {
         id: uuid(),
         name: rec.name,
@@ -76,8 +88,8 @@ async function ingestBatch(records, { source, jobId, categoryBySlug, state, lgaB
         description: rec.description || null,
         industryId: category?.industryId || null,
         categoryId: category?.id || null,
-        stateId: state?.id || null,
-        stateCode: rec.stateCode || state?.code || null,
+        stateId: recState?.id || null,
+        stateCode: rec.stateCode || recState?.code || null,
         lgaId: lga?.id || null,
         city: rec.city || null,
         address: rec.address || null,
@@ -104,6 +116,7 @@ async function ingestBatch(records, { source, jobId, categoryBySlug, state, lgaB
       });
       if (existing) {
         duplicates += 1;
+        await linkJobBusiness(jobId, existing.id);
         continue;
       }
 
@@ -132,6 +145,7 @@ async function ingestBatch(records, { source, jobId, categoryBySlug, state, lgaB
         }
         return row;
       });
+      await linkJobBusiness(jobId, created.id);
       saved += 1;
       if (created.website && process.env.ENRICHMENT_ENABLED !== "false") {
         created._enqueueEnrichment = true;

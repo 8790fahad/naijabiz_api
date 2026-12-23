@@ -2,12 +2,14 @@ const OverpassAdapter = require("./overpassAdapter");
 const GooglePlacesAdapter = require("./googlePlacesAdapter");
 const LicensedDatasetAdapter = require("./licensedDatasetAdapter");
 const WebsiteEnrichmentAdapter = require("./websiteEnrichmentAdapter");
+const WebsiteDirectoryAdapter = require("./websiteDirectoryAdapter");
 
 const REGISTRY = {
   overpass: OverpassAdapter,
   google_places: GooglePlacesAdapter,
   licensed_dataset: LicensedDatasetAdapter,
   website_enrichment: WebsiteEnrichmentAdapter,
+  website_directory: WebsiteDirectoryAdapter,
 };
 
 function createAdapter(source) {

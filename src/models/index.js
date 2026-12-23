@@ -16,6 +16,7 @@ const BusinessFieldProvenance = require("./businessFieldProvenance");
 const CollectionJob = require("./collectionJob");
 const CollectionJobLog = require("./collectionJobLog");
 const CollectionTask = require("./collectionTask");
+const CollectionJobBusiness = require("./collectionJobBusiness");
 const BusinessVerification = require("./businessVerification");
 const DuplicateCandidate = require("./duplicateCandidate");
 const ExportJob = require("./exportJob");
@@ -56,6 +57,9 @@ CollectionJob.hasMany(CollectionTask, { foreignKey: "jobId" });
 CollectionJob.belongsTo(BusinessSource, { foreignKey: "sourceId" });
 CollectionJobLog.belongsTo(CollectionJob, { foreignKey: "jobId" });
 CollectionTask.belongsTo(CollectionJob, { foreignKey: "jobId" });
+CollectionJob.hasMany(CollectionJobBusiness, { foreignKey: "jobId" });
+CollectionJobBusiness.belongsTo(CollectionJob, { foreignKey: "jobId" });
+CollectionJobBusiness.belongsTo(Business, { foreignKey: "businessId" });
 
 DuplicateCandidate.belongsTo(Business, { foreignKey: "businessId", as: "business" });
 DuplicateCandidate.belongsTo(Business, { foreignKey: "matchBusinessId", as: "match" });
@@ -83,6 +87,7 @@ module.exports = {
   CollectionJob,
   CollectionJobLog,
   CollectionTask,
+  CollectionJobBusiness,
   BusinessVerification,
   DuplicateCandidate,
   ExportJob,

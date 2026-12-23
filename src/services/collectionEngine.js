@@ -62,9 +62,41 @@ async function enqueueTask(jobId, type, payload, fp) {
   return true;
 }
 
-async function startNationwide({ userId, sourceSlug = "osm-overpass", mode = "full" }) {
+async function tagGroupsFor(categorySlugs) {
+  if (!categorySlugs || !categorySlugs.length) return OSM_TAG_GROUPS;
+  const cats = await db.BusinessCategory.findAll({ where: { slug: categorySlugs } });
+  const groups = [];
+  for (const c of cats) {
+    const tags = Array.isArray(c.osmTags) ? c.osmTags : [];
+    const parts = tags
+      .filter((t) => t && t.k)
+      .map((t) => (t.v === "*" ? `nwr["${t.k}"]` : `nwr["${t.k}"="${t.v}"]`));
+    if (!parts.length) continue;
+    groups.push({ key: `cat-${c.slug}`, query: parts.join(";") });
+  }
+  if (!groups.length) {
+    throw Object.assign(new Error("No valid categories selected"), { status: 400 });
+  }
+  return groups;
+}
+
+async function categoriesFor(categorySlugs) {
+  if (!categorySlugs || !categorySlugs.length) return [];
+  const cats = await db.BusinessCategory.findAll({ where: { slug: categorySlugs } });
+  if (!cats.length) throw Object.assign(new Error("No valid categories selected"), { status: 400 });
+  return cats.map((c) => ({ slug: c.slug, name: c.name }));
+}
+
+async function startNationwide({ userId, sourceSlug = "osm-overpass", mode = "full", categorySlugs = [] }) {
   const source = await db.BusinessSource.findOne({ where: { slug: sourceSlug, enabled: true } });
   if (!source) throw Object.assign(new Error("Enabled source not found"), { status: 400 });
+  const isWebsite = source.adapterKey === "website_directory";
+  if (isWebsite && !source.sourceUrl) {
+    throw Object.assign(new Error("This source has no link configured"), { status: 400 });
+  }
+  const tagGroups = isWebsite ? [] : await tagGroupsFor(categorySlugs);
+  const websiteCategories = isWebsite ? await categoriesFor(categorySlugs) : [];
+  const catKey = categorySlugs.join(",");
   const running = await db.CollectionJob.findOne({
     where: { type: "nationwide_discovery", status: { [Op.in]: ["queued", "running", "paused"] } },
   });
@@ -78,14 +110,34 @@ async function startNationwide({ userId, sourceSlug = "osm-overpass", mode = "fu
     status: "queued",
     sourceId: source.id,
     createdBy: userId,
-    config: { mode, sourceSlug },
+    config: { mode, sourceSlug, categorySlugs },
     coverageNote:
       "Coverage is limited to configured, permitted sources (primarily OpenStreetMap POIs). This is not a complete census of Nigerian businesses.",
   });
+  if (isWebsite) {
+    const fp = fingerprint(["website", source.slug, source.sourceUrl, "nationwide", mode, catKey, job.id]);
+    await enqueueTask(
+      job.id,
+      "website_discovery",
+      {
+        sourceId: source.id,
+        stateCode: null,
+        stateName: null,
+        sourceUrl: source.sourceUrl,
+        categorySlugs,
+        categories: websiteCategories,
+        mode,
+      },
+      fp
+    );
+    await job.update({ progressTotal: 1, status: "queued" });
+    await logJob(job.id, "info", `Website scrape queued for ${source.sourceUrl}`);
+    return job;
+  }
   let tasks = 0;
   for (const state of states) {
-    for (const tagGroup of OSM_TAG_GROUPS) {
-      const fp = fingerprint(["overpass", state.code, tagGroup.key, "state", mode]);
+    for (const tagGroup of tagGroups) {
+      const fp = fingerprint(["overpass", state.code, tagGroup.key, "state", mode, catKey]);
       const ok = await enqueueTask(
         job.id,
         "state_discovery",
@@ -104,22 +156,50 @@ async function startNationwide({ userId, sourceSlug = "osm-overpass", mode = "fu
   return job;
 }
 
-async function startStateDiscovery({ userId, stateCode, sourceSlug = "osm-overpass" }) {
+async function startStateDiscovery({ userId, stateCode, sourceSlug = "osm-overpass", mode = "full", categorySlugs = [] }) {
   const source = await db.BusinessSource.findOne({ where: { slug: sourceSlug, enabled: true } });
+  if (!source) throw Object.assign(new Error("Enabled source not found"), { status: 400 });
   const state = await db.NigerianState.findOne({ where: { code: stateCode } });
   if (!state) throw Object.assign(new Error("Unknown state"), { status: 400 });
+  const isWebsite = source.adapterKey === "website_directory";
+  if (isWebsite && !source.sourceUrl) {
+    throw Object.assign(new Error("This source has no link configured"), { status: 400 });
+  }
+  const tagGroups = isWebsite ? [] : await tagGroupsFor(categorySlugs);
+  const websiteCategories = isWebsite ? await categoriesFor(categorySlugs) : [];
+  const catKey = categorySlugs.join(",");
   const job = await db.CollectionJob.create({
     id: uuid(),
     type: "state_discovery",
     status: "queued",
     sourceId: source.id,
     createdBy: userId,
-    config: { stateCode, sourceSlug },
+    config: { stateCode, sourceSlug, mode, categorySlugs },
   });
+  if (isWebsite) {
+    const fp = fingerprint(["website", source.slug, source.sourceUrl, state.code, mode, catKey, job.id]);
+    await enqueueTask(
+      job.id,
+      "website_discovery",
+      {
+        sourceId: source.id,
+        stateCode: state.code,
+        stateName: state.name,
+        sourceUrl: source.sourceUrl,
+        categorySlugs,
+        categories: websiteCategories,
+        mode,
+      },
+      fp
+    );
+    await job.update({ progressTotal: 1 });
+    await logJob(job.id, "info", `Website scrape queued for ${source.sourceUrl} (${state.code})`);
+    return job;
+  }
   let tasks = 0;
-  for (const tagGroup of OSM_TAG_GROUPS) {
-    const fp = fingerprint(["overpass", state.code, tagGroup.key, "adhoc"]);
-    const ok = await enqueueTask(job.id, "state_discovery", { stateCode: state.code, iso: state.iso3166_2, tagGroup }, fp);
+  for (const tagGroup of tagGroups) {
+    const fp = fingerprint(["overpass", state.code, tagGroup.key, "adhoc", mode, catKey]);
+    const ok = await enqueueTask(job.id, "state_discovery", { stateCode: state.code, iso: state.iso3166_2, tagGroup, mode }, fp);
     if (ok) tasks += 1;
   }
   await job.update({ progressTotal: tasks });
@@ -201,6 +281,60 @@ async function processStateDiscovery(task) {
   }
 }
 
+async function processWebsiteDiscovery(task) {
+  const payload = readPayload(task);
+  const job = await db.CollectionJob.findByPk(task.jobId);
+  const source = payload.sourceId
+    ? await db.BusinessSource.findByPk(payload.sourceId)
+    : job?.sourceId
+    ? await db.BusinessSource.findByPk(job.sourceId)
+    : null;
+  if (!source) throw new Error("Source not found");
+  if (!source.enabled) throw new Error(`Source ${source.name} is disabled`);
+  if (!source.sourceUrl) throw new Error("Source has no link configured");
+
+  const state = payload.stateCode ? await db.NigerianState.findOne({ where: { code: payload.stateCode } }) : null;
+  const maps = await lookupMaps();
+  const categories = await categoriesFor(payload.categorySlugs || []);
+  await waitForSlot(`source-${source.id}`, source.minIntervalMs || 3000);
+  const adapter = createAdapter(source);
+  const records = await adapter.discoverBusinesses({
+    pageUrl: source.sourceUrl,
+    stateCode: payload.stateCode || null,
+    stateName: state?.name || null,
+    categories,
+    maxPages: Number(process.env.WEBSITE_SCRAPE_MAX_PAGES || 10),
+    minIntervalMs: source.minIntervalMs || 0,
+  });
+  const stats = await ingestBatch(records, {
+    source,
+    jobId: task.jobId,
+    categoryBySlug: maps.categoryBySlug,
+    state,
+    stateByCode: maps.stateByCode,
+    lgaByName: state ? maps.lgaByState[state.id] || {} : {},
+  });
+  await db.BusinessSource.update(
+    { health: "healthy", lastSuccessAt: new Date(), lastError: null }, 
+    { where: { id: source.id } }
+  );
+  await bumpJob(task.jobId, {
+    discoveredCount: records.length,
+    savedCount: stats.saved,
+    duplicateCount: stats.duplicates,
+    failedCount: stats.failed,
+    progressDone: 1,
+  });
+  const diag = adapter.lastDiagnostics || {};
+  const summary = `Website ${source.sourceUrl}: pages ${diag.pagesFetched || 0}, listings found ${diag.listingsFound || 0}, matched filters ${records.length}, saved ${stats.saved}, duplicates ${stats.duplicates}`;
+  const matchedNothingReason = records.length
+    ? ""
+    : diag.listingsFound
+    ? ` — no listings matched the selected filters (state dropped ${diag.droppedByState || 0}, category dropped ${diag.droppedByCategory || 0}).`
+    : " — no readable business listings were found on the page.";
+  await logJob(task.jobId, records.length ? "info" : "warn", `${summary}${matchedNothingReason}`);
+}
+
 async function processEnrichment(task) {
   const source = await db.BusinessSource.findOne({ where: { adapterKey: "website_enrichment" } });
   if (!source?.enabled) return;
@@ -268,6 +402,10 @@ async function processExport(task) {
 async function processTask(task) {
   if (task.type === "state_discovery" || task.type === "lga_discovery" || task.type === "category_discovery") {
     await processStateDiscovery(task);
+    return;
+  }
+  if (task.type === "website_discovery") {
+    await processWebsiteDiscovery(task);
     return;
   }
   if (task.type === "website_enrichment") {
@@ -343,7 +481,10 @@ async function runOnce() {
     await logJob(task.jobId, "error", err.message, { taskId: task.id, type: task.type });
     await bumpJob(task.jobId, { failedCount: retry ? 0 : 1 });
     if (!retry) await finishJobIfDone(task.jobId);
-    const source = await db.BusinessSource.findOne({ where: { adapterKey: "overpass" } });
+    const failedJob = await db.CollectionJob.findByPk(task.jobId);
+    const source = failedJob?.sourceId
+      ? await db.BusinessSource.findByPk(failedJob.sourceId)
+      : await db.BusinessSource.findOne({ where: { adapterKey: "overpass" } });
     if (source) await source.update({ health: "degraded", lastErrorAt: new Date(), lastError: err.message });
   }
   return true;

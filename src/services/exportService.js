@@ -44,8 +44,20 @@ async function runExport(exportJobId) {
   if (!job) throw new Error("Export job not found");
   await job.update({ status: "running" });
   const columns = job.columns?.length ? job.columns : DEFAULT_COLUMNS;
+  const filters = job.filters || {};
+  const where = businessWhere(filters);
+  if (filters.collectionJobId) {
+    const links = await db.CollectionJobBusiness.findAll({
+      where: { jobId: filters.collectionJobId },
+      attributes: ["businessId"],
+    });
+    const jobIds = links.map((l) => l.businessId);
+    const current = where.id?.[Op.in];
+    const ids = current ? current.filter((id) => jobIds.includes(id)) : jobIds;
+    where.id = { [Op.in]: ids.length ? ids : ["00000000-0000-0000-0000-000000000000"] };
+  }
   const rows = await db.Business.findAll({
-    where: businessWhere(job.filters || {}),
+    where,
     include: [
       { model: db.NigerianState, attributes: ["name", "code"] },
       { model: db.LocalGovernmentArea, attributes: ["name"] },
